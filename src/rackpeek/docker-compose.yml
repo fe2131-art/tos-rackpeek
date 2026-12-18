@@ -1,0 +1,101 @@
+# ============================================================
+# RackPeek 2.3.0 (#883, wave107 draft)
+# - Upstream image aptacode/rackpeek:v2.3.0 (Hub tag API,
+#   measured by the scout 2026-12-17: amd64 135,547,878 B /
+#   arm64 131,723,440 B, pushed 2026-10-26; per-arch digests
+#   amd64 sha256:88df08bfd82f... / arm64 sha256:b926d996b8ab...;
+#   manifest digest sha256:0c0939ccb558...). AGPL-3.0 (LICENSE
+#   blob 34,523 B at tag RackPeek-2.3.0, commit 37717e56;
+#   upstream-LICENSE.txt to be saved by the coordinator from
+#   https://raw.githubusercontent.com/Timmoth/RackPeek/RackPeek-2.3.0/LICENSE).
+# - Single container, one published port: the home-lab
+#   documentation web UI (8080 inside the container) at
+#   http://<NAS>:19498/. .NET 10 ASP.NET (Blazor) + CLI in the
+#   same image. No external DB.
+# - Data layout (Dockerfile at RackPeek.Web/Dockerfile, tag
+#   RackPeek-2.3.0, verified 2026-12-19): WORKDIR /app,
+#   EXPOSE 8080, ENTRYPOINT ["dotnet", "RackPeek.Web.dll"],
+#   ENV ASPNETCORE_URLS=http://+:8080, RPK_YAML_DIR=/app/config,
+#   TMPDIR=/app/tmp, VOLUME ["/app/config"]. Program.cs creates
+#   /app/config/config.yaml ("# default config") on first start
+#   and persists DataProtection keys to
+#   /app/config/.dataprotection, so BOTH live on the volume and
+#   survive recreation. /app/tmp is an image-internal temp dir
+#   (ephemeral; nothing persistent may land there — the boot
+#   check proves it). This package binds ONE path:
+#   /Volume1/DockerAppData/__APP_ID__:/app/config.
+# - Non-root (verified from the Dockerfile, no entrypoint
+#   script to bypass): the base image mcr.microsoft.com/dotnet/
+#   aspnet:10.0 already defines APP_UID=1654, and the Dockerfile
+#   ends with USER ${APP_UID} after chowning /app/config and
+#   /app/tmp to 1654:0 (g=u). The README says bind mounts must
+#   be writable by container user 1654. This package therefore
+#   sets user: "1654:1654" and keeps the STOCK entrypoint
+#   (dotnet RackPeek.Web.dll) — no wrapper, no bypass. The TOS
+#   installer chowns the appdata bind to the app user before
+#   first start, so /app/config is writable by uid 1654.
+# - Auth (Program.cs + ApiKeyEndpointFilter.cs, tag
+#   RackPeek-2.3.0, verified 2026-12-19): NO auth middleware on
+#   the web UI — the Blazor UI has no login at all. Anyone on
+#   the LAN who can reach the page can VIEW AND EDIT the
+#   inventory. The inventory API (/api/inventory) and the MCP
+#   server (/mcp, streamable HTTP) are gated by RPK_API_KEY:
+#   503 "API key not configured on server" while unset, 401
+#   without the X-Api-Key header. This package sets NO key, so
+#   API + MCP stay off by default (503). /api/status is public
+#   ({apiVersion:"1", appVersion:"2.3.0"}).
+# - Healthcheck: the image's own HEALTHCHECK is
+#   curl -fsS http://localhost:8080/health (curl is apt-
+#   installed in the image for exactly this probe). This
+#   package uses the same probe verbatim. start_period 30s:
+#   first start creates config.yaml + keys and runs .NET
+#   startup, which may take a while on aarch64.
+# - [UNVERIFIED] GET / returning 200 (not a 307): Program.cs
+#   calls UseHttpsRedirection, but no HTTPS port is configured
+#   in the image, so ASP.NET cannot determine a redirect port
+#   and is expected to skip the redirect with a warning. The
+#   boot check MUST confirm GET / returns 200 (a 307 to
+#   https:// would be a package failure, fixable only by
+#   setting ASPNETCORE_HTTPS_PORT or an env override).
+# - [UNVERIFIED] External comms / telemetry (Worker A to
+#   confirm): no telemetry or update-check code was found in
+#   Program.cs, but the full tree was NOT grepped. Discovery
+#   features (network scan, Docker, Proxmox, OPNsense clients
+#   exist in RackPeek.Domain/Discovery) and git sync
+#   (AddGitServices) are user-triggered and contact only
+#   services the operator configures, on the LAN. The MAC
+#   vendor table is a generated offline file
+#   (MacVendorTable.g.cs, 85,808 B). The .lang / Remarks /
+#   api_disclosure all carry [UNVERIFIED] markers for this.
+# - No secrets are set in environment on purpose: no password,
+#   no token, no API key. TZ only.
+# - No docker.sock is mounted. Discovery talks to Docker /
+#   Proxmox / OPNsense only if the operator configures it in
+#   the UI (credentials the operator enters, never this
+#   package's).
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: aptacode/rackpeek:v2.3.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    environment:
+      - TZ=Etc/UTC
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/app/config
+    ports:
+      - "19498:8080"
+    user: "1654:1654"
+    healthcheck:
+      test: ["CMD-SHELL", "env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY curl -fsS --max-time 5 http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 19498
+    protocol: http
